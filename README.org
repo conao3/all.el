@@ -33,6 +33,16 @@ M-x package-isntall all
 * Usage
 M-x all
 
+Type a regexp, and the =*All*= buffer shows every matching line of the current buffer.
+
+[[file:images/all.png]]
+
+Edits in the =*All*= buffer are applied to the original buffer.  Here =30= on line 9 is changed to =60=.
+
+[[file:images/edit.png]]
+
+The screenshots use dummy data and the =modus-operandi= theme.
+
 * Customize
 
 * Information
