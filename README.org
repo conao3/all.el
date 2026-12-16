@@ -25,15 +25,16 @@
 * Description
 Edit all lines matching a given regexp.
 
-All.el is originally wrote by Per Abrahamsen.
+All.el was originally written by Per Abrahamsen.
 
 * Install
-M-x package-isntall all
+Install the =all= package with =M-x package-install RET all RET=.
 
 * Usage
-M-x all
-
-Type a regexp, and the =*All*= buffer shows every matching line of the current buffer.
+Run =M-x all-edit= and enter a regexp. The =*All*= buffer shows the
+matching lines in the accessible part of the source buffer. =M-x all=
+also works once the package is loaded. On versions of Emacs that already
+define an =all= predicate, use =M-x all-edit= to load the package on demand.
 
 [[file:images/all.png]]
 
@@ -43,7 +44,23 @@ Edits in the =*All*= buffer are applied to the original buffer.  Here =30= on li
 
 The screenshots use dummy data and the =modus-operandi= theme.
 
+- =C-c C-c= visits the source at the current result position.
+- =C-c C-r= refreshes the same search with the same context setting and the
+  source's current narrowing. If you edit the source outside =*All*=, refresh
+  before making more edits or jumping back to it.
+- =C-x h= marks the displayed results without the header.
+- =C-c C-k= quits the results window.
+
+A single edit must stay within one contiguous piece of source text.
+The header, separators and the final line break in each piece cannot be edited.
+The source must be writable to propagate an edit. Refreshing does not undo
+changes to the source, but it resets the results buffer's undo history.
+
 * Customize
+By default, =all= uses =list-matching-lines-default-context-lines=.
+Supply a numeric prefix to override it: a positive number shows context
+before and after each match, while a negative number shows context before
+the match only. Adjacent or overlapping result regions are merged.
 
 * Information
 ** Community
@@ -53,41 +70,17 @@ You can use github issues, but you can also use [[https://conao3-support.slack.c
 if you want a more casual conversation.
 
 ** Contribution
-We welcome PR!
+Pull requests are welcome. Emacs and Make are enough to run the checks;
+no package archives or external dependencies are needed.
 
-*** Require tools for testing
-- cask
-  - install via brew
-    #+begin_src shell
-      brew install cask
-    #+end_src
-
-  - manual install
-    #+begin_src shell
-      cd ~/
-      hub clone cask/cask
-      export PATH="$HOME/.cask/bin:$PATH"
-    #+end_src
-
-*** Running test
-Below operation flow is recommended.
 #+begin_src shell
-  make                              # Install git-hooks in local .git
-
-  git branch [feature-branch]       # Create branch named [feature-branch]
-  git checkout [feature-branch]     # Checkout branch named [feature-branch]
-
-  # <edit loop>
-  emacs all.el                      # Edit something you want
-
-  make test                         # Test transient-dwim via multi version Emacs
-  git commit -am "brabra"           # Commit (auto-run test before commit)
-  # </edit loop>
-
-  hub fork                          # Create fork at GitHub
-  git push [user] [feature-branch]  # Push feature-branch to your fork
-  hub pull-request                  # Create pull-request
+  make lint
+  make test
 #+end_src
+
+Use =make build= to compile without running the tests, or
+=make test EMACS=/path/to/emacs= to test with another installed Emacs.
+=make clean= removes the compiled package.
 
 ** Migration
 

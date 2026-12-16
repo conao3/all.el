@@ -25,168 +25,313 @@
 
 ;;; Commentary:
 
-;; Just like occur, except that changes in the *All* buffer are
-;; propagated to the original buffer.
-
-;; You can no longer use mouse-2 to find a match in the original file,
-;; since the default definition of mouse is too useful.
-;; However, `C-c C-c' still works.
-
-;; Line numbers are not listed in the *All* buffer.
-
-;; Ok, it is _not_ just like occur.
-
-;; Some limitations:
-
-;; - Changes to the original buffer are not reflected in the *All* buffer.
-;; - A single change in the *All* buffer must be limited to a single match.
+;; Like Occur, but edits to the displayed lines are propagated to their
+;; source buffer.  Use C-c C-c to visit the source and C-c C-r to refresh
+;; the results.
 
 ;;; Code:
 
-(require 'linum)
+(require 'replace)
+
+(defvar all--builtin-function
+  (when (and (fboundp 'all) (not (commandp 'all)))
+    (symbol-function 'all))
+  "The original predicate named `all', when provided by Emacs.")
 
 (defgroup all nil
-  "Edit all lines matching a given regexp"
+  "Edit all lines matching a given regexp."
   :group 'matching)
-
-
-;;; function
 
 (defvar all-initialization-p nil)
 (defvar-local all-buffer nil)
+(defvar-local all--regexp nil)
+(defvar-local all--context nil)
+(defvar-local all--source-tick nil)
+(defvar-local all--header-end nil)
+(defvar-local all--pieces nil)
+(defvar-local all--pending-position nil)
+(defvar-local all--changed-newlines nil)
 
 (defvar all-mode-map
   (let ((map (make-sparse-keymap)))
     (define-key map (kbd "C-x h")   'all-mark-whole-contents)
     (define-key map (kbd "C-c C-k") 'quit-window)
     (define-key map (kbd "C-c C-c") 'all-mode-goto)
+    (define-key map (kbd "C-c C-r") 'all-refresh)
     map))
 
 (defun all-mark-whole-contents ()
-  "Mark whole contents in *All* buffer except header."
+  "Mark the displayed contents of the All buffer, excluding the header."
   (interactive)
-  (goto-char (point-max))
-  (push-mark)
-  (goto-char (point-min))
-  (search-forward "--------\n" nil t)
-  (setq mark-active t))
-
-(defun all-mode-find (pos)
-  "Find position in original buffer corresponding to POS."
-  (let ((overlay (all-mode-find-overlay pos)))
-    (if overlay
-        (+ (marker-position (overlay-get overlay 'all-marker))
-           (- pos (overlay-start overlay))))))
+  (goto-char (or all--header-end (point-min)))
+  (push-mark (point-max) nil t))
 
 (defun all-mode-find-overlay (pos)
-  "Find the overlay containing POS."
+  "Find the source piece overlay containing POS."
   (let ((overlays (overlays-at pos)))
     (while (and overlays (null (overlay-get (car overlays) 'all-marker)))
       (setq overlays (cdr overlays)))
-    (car-safe overlays)))
+    (car overlays)))
+
+(defun all-mode-find (pos)
+  "Find the source buffer position corresponding to POS, or return nil."
+  (let* ((overlay (all-mode-find-overlay pos))
+         (marker (and overlay (overlay-get overlay 'all-marker))))
+    (when (and marker (marker-buffer marker))
+      (+ (marker-position marker)
+         (- pos (overlay-start overlay))))))
+
+(defun all--source-buffer ()
+  "Return the live source buffer for the current results."
+  (unless (buffer-live-p all-buffer)
+    (user-error "The All source buffer no longer exists"))
+  all-buffer)
+
+(defun all--check-source ()
+  "Return the live source buffer, rejecting stale result positions."
+  (let ((source (all--source-buffer)))
+    (unless (eql all--source-tick (buffer-chars-modified-tick source))
+      (user-error "The source changed; refresh the All buffer with C-c C-r"))
+    source))
 
 (defun all-mode-goto ()
-  "Move point to the corresponding position in the original buffer."
+  "Move point to the corresponding position in the source buffer."
   (interactive)
-  (let ((pos (all-mode-find (point))))
-    (if pos
-        (pop-to-buffer all-buffer)
-      (error "This text is not from the original buffer"))
+  (let ((source (all--check-source))
+        (pos (all-mode-find (point))))
+    (unless pos
+      (user-error "This text is not from the source buffer"))
+    (with-current-buffer source
+      (unless (<= (point-min) pos (point-max))
+        (user-error "This position is outside the source's narrowing")))
+    (pop-to-buffer source)
     (goto-char pos)))
 
 (defun all-before-change-function (from to)
-  "Check that change is legal.
-Find overlay FROM TO."
-  (and all-buffer
-       (not all-initialization-p)
-       (let ((start (all-mode-find-overlay from))
-             (end (all-mode-find-overlay to)))
-         (not (and start (eq start end))))
-       (error "Changes should be limited to a single text piece")))
+  "Check that the edit from FROM to TO belongs to a single source piece."
+  (let ((source (all--check-source))
+        (piece (all-mode-find-overlay from)))
+    ;; Every piece includes a final display newline.  It provides a
+    ;; stable boundary even for empty lines and unterminated source lines.
+    (unless (and piece (< to (overlay-end piece)))
+      (user-error "Changes must stay within one piece of source text"))
+    (setq all--pending-position (all-mode-find from)
+          all--changed-newlines
+          (save-excursion
+            (goto-char from)
+            (search-forward "\n" to t)))
+    (let* ((start all--pending-position)
+           (end (+ start (- to from))))
+      (with-current-buffer source
+        (save-restriction
+          (widen)
+          (when (or buffer-read-only
+                    (get-pos-property start 'read-only))
+            (user-error "The source text is read-only"))
+          (while (< start end)
+            (when (get-char-property start 'read-only)
+              (user-error "The source text is read-only"))
+            (setq start (next-char-property-change start end))))))))
 
 (defun all-after-change-function (from to length)
-  "Propagate change from *All* buffer.
-Change is FROM TO, change length is LENGTH."
-  (and all-buffer
-       (null all-initialization-p)
-       (let ((buffer (current-buffer))
-             (pos (all-mode-find from)))
-         (when pos
-           (with-current-buffer all-buffer
-             (save-excursion
-               (goto-char pos)
-               (delete-region pos (+ pos length))
-               (insert-buffer-substring buffer from to)))))))
+  "Propagate the edit from FROM to TO, replacing LENGTH old characters."
+  (let ((source all-buffer)
+        (pos all--pending-position)
+        (text (buffer-substring-no-properties from to)))
+    (setq all--pending-position nil
+          all--source-tick nil)
+    ;; Do not copy match faces into the source or bypass its change hooks.
+    (with-current-buffer source
+      (let ((inhibit-modification-hooks nil))
+        (save-restriction
+          (widen)
+          (save-excursion
+            (atomic-change-group
+              (goto-char pos)
+              (delete-region pos (+ pos length))
+              (insert text))))))
+    (setq all--source-tick (buffer-chars-modified-tick source))
+    (when (or all--changed-newlines (string-match-p "\n" text))
+      (all--update-line-numbers))))
 
-(defun all-make-lineno-overlay (lineno)
-  "Add LINENO like `linum'."
-  (let ((fmt (format
-              "%%%dd"
-              (with-current-buffer all-buffer
-                (ceiling (log (line-number-at-pos (point-max) 'absolute) 10)))))
-        (ov (make-overlay (point) (point))))
+(defun all--guard-change (_overlay after from to &optional length)
+  "Validate or propagate a change reported by the results overlay.
+AFTER, FROM, TO and LENGTH follow the overlay change hook convention."
+  ;; A failing before-change-functions callback is dropped by Emacs.
+  ;; An overlay hook survives rejection of an illegal edit.
+  (unless all-initialization-p
+    (if after
+        (all-after-change-function from to length)
+      (all-before-change-function from to))))
+
+(defun all-make-lineno-overlay (lineno &optional width)
+  "Display LINENO in an overlay at point, padded to WIDTH."
+  (let ((ov (make-overlay (point) (point)))
+        (face (if (facep 'line-number) 'line-number 'default)))
+    (overlay-put ov 'all-line-number t)
     (overlay-put ov 'before-string
-                 (concat
-                  (propertize (format fmt lineno) 'face 'linum)
-                  (propertize " " 'display `((margin left-margin)))))
+                 (propertize (format (format "%%%dd " (or width 1)) lineno)
+                             'face face))
     ov))
 
-(defun all-make-lineno-overlays-from-here (to lineno)
-  "Add LINENO like `linum' to TO."
-  (all-make-lineno-overlay lineno)
+(defun all-make-lineno-overlays-from-here (to lineno &optional width)
+  "Display line numbers beginning with LINENO up to TO, padded to WIDTH."
+  (all-make-lineno-overlay lineno width)
   (while (search-forward "\n" (1- to) t)
     (setq lineno (1+ lineno))
-    (all-make-lineno-overlay lineno)))
+    (all-make-lineno-overlay lineno width)))
+
+(defun all--update-line-numbers ()
+  "Recreate the source line numbers in the results buffer."
+  (save-restriction
+    (widen)
+    (remove-overlays (point-min) (point-max) 'all-line-number t)
+    (let ((width (with-current-buffer all-buffer
+                   (save-restriction
+                     (widen)
+                     (length (number-to-string
+                              (line-number-at-pos (point-max))))))))
+      (save-excursion
+        (dolist (piece all--pieces)
+          (let ((marker (overlay-get piece 'all-marker)))
+            (goto-char (overlay-start piece))
+            (all-make-lineno-overlays-from-here
+             (overlay-end piece)
+             (with-current-buffer all-buffer
+               (save-restriction
+                 (widen)
+                 (line-number-at-pos marker)))
+             width)))))))
+
+(defun all--collect (regexp nlines)
+  "Return source regions and highlights for REGEXP with NLINES context."
+  (save-excursion
+    (save-match-data
+      (goto-char (point-min))
+      (let (pieces matches (searching t))
+        (while (and searching (re-search-forward regexp nil t))
+          (let ((beg (match-beginning 0))
+                (end (match-end 0)))
+            (when (< beg end)
+              (push (cons beg end) matches))
+            ;; There is no source text on the virtual line at EOF.
+            (when (or (< beg (point-max))
+                      (and (> beg (point-min))
+                           (not (eq (char-before beg) ?\n))))
+              (let ((start (save-excursion
+                             (goto-char beg)
+                             (forward-line (- (abs nlines)))
+                             (point)))
+                    (stop (save-excursion
+                            (goto-char (if (< beg end) (1- end) end))
+                            (forward-line (1+ (max 0 nlines)))
+                            (point))))
+                (if (and pieces (<= start (cdar pieces)))
+                    (setcdr (car pieces) (max stop (cdar pieces)))
+                  (push (cons start stop) pieces))))
+            (when (= beg end)
+              (if (eobp)
+                  (setq searching nil)
+                (forward-char 1)))))
+        (cons (nreverse pieces) (nreverse matches))))))
+
+(defun all--insert-piece (source start end nlines matches)
+  "Insert a piece from SOURCE, START to END, and apply MATCHES.
+Insert a separator when NLINES is positive."
+  (let* ((from (point))
+         (marker (with-current-buffer source (copy-marker start)))
+         (text (with-current-buffer source
+                 (buffer-substring-no-properties start end))))
+    (insert text)
+    (unless (eq (char-before) ?\n)
+      (insert "\n"))
+    (let ((piece (make-overlay from (point))))
+      (overlay-put piece 'all-marker marker)
+      (push piece all--pieces))
+    (while (and matches (< (caar matches) end))
+      (let ((match (pop matches)))
+        (put-text-property (+ from (- (car match) start))
+                           (+ from (- (cdr match) start))
+                           'face 'match)))
+    (when (> nlines 0)
+      (insert "--------\n"))
+    matches))
 
 (defun all-insert (start end regexp nlines)
-  "Insert match.
-Match is region START to END.
-REGEXP is target regexp.
-NLINES is each regexp line count."
-  (let ((marker (copy-marker start))
-        (buffer (current-buffer)))
+  "Insert source region START to END, highlighting REGEXP.
+Insert a separator when NLINES is positive."
+  (let ((source (current-buffer))
+        (matches (save-restriction
+                   (narrow-to-region start end)
+                   (cdr (all--collect regexp 0)))))
     (with-current-buffer standard-output
-      (let ((from (point)) to)
-        (insert-buffer-substring buffer start end)
-        (setq to (point))
-        (goto-char from)
-        (all-make-lineno-overlays-from-here
-         to (with-current-buffer buffer (line-number-at-pos start)))
-        (overlay-put (make-overlay from to) 'all-marker marker)
-        (goto-char from)
-        (while (re-search-forward regexp to t)
-          (put-text-property (match-beginning 0) (match-end 0)
-                             'face 'match))
-        (goto-char to)
-        (when (> nlines 0)
-          (insert "--------\n"))))))
-
-
-;;; main
+      (all--insert-piece source start end nlines matches))))
 
 (define-derived-mode all-mode fundamental-mode "All"
-  "Major mode for output from \\[all].
+  "Major mode for editing matching pieces from a source buffer.
 
-All changes made in this buffer will be propagated to the buffer where
-you ran \\[all].
+Press \\[all-mode-goto] to visit the source or \\[all-refresh] to refresh.")
 
-Press \\[all-mode-goto] to go to the same spot in the original buffer."
-  (add-hook 'before-change-functions 'all-before-change-function nil 'local)
-  (add-hook 'after-change-functions 'all-after-change-function nil 'local))
+(defun all--render (source regexp nlines result)
+  "Render matches for REGEXP and NLINES from SOURCE in RESULT.
+Return the results buffer, creating it if RESULT is nil."
+  ;; Search first so an invalid regexp does not destroy existing results.
+  (let ((data (with-current-buffer source (all--collect regexp nlines)))
+        (all-initialization-p t))
+    (setq result (or result (get-buffer-create "*All*")))
+    (with-current-buffer result
+      (let ((inhibit-read-only t)
+            (inhibit-modification-hooks t))
+        (widen)
+        (erase-buffer)
+        (remove-overlays)
+        (all-mode)
+        (buffer-disable-undo)
+        (setq all-buffer source
+              all--regexp regexp
+              all--context nlines
+              all--source-tick (buffer-chars-modified-tick source))
+        (insert (format "Lines matching %s in buffer %s.\n--------\n"
+                        (prin1-to-string regexp) (buffer-name source)))
+        (setq all--header-end (point))
+        (let ((matches (cdr data)))
+          (dolist (piece (car data))
+            (setq matches (all--insert-piece source (car piece) (cdr piece)
+                                              nlines matches))))
+        (setq all--pieces (nreverse all--pieces))
+        (all--update-line-numbers)
+        (let ((guard (make-overlay (point-min) (point-max) nil nil t)))
+          (dolist (property '(modification-hooks
+                              insert-in-front-hooks
+                              insert-behind-hooks))
+            (overlay-put guard property '(all--guard-change))))
+        (set-buffer-modified-p nil)
+        (buffer-enable-undo)
+        (goto-char (point-min))))
+    result))
+
+(defun all-refresh ()
+  "Rebuild these results from the live source with the same search.
+Use the source buffer's current narrowing and discard the old result undo
+history; edits already made in the source are kept."
+  (interactive)
+  (unless (and (derived-mode-p 'all-mode) all--regexp)
+    (user-error "This is not an All results buffer"))
+  (all--render (all--source-buffer) all--regexp all--context (current-buffer)))
 
 ;;;###autoload
 (defun all (regexp &optional nlines)
   "Show all lines in the current buffer containing a match for REGEXP.
 
-If a match spreads across multiple lines, all those lines are shown.
+Multiline matches show all the lines they span.  A positive NLINES
+shows context before and after the match, while a negative value shows
+context before it only.  NLINES defaults to
+`list-matching-lines-default-context-lines'; interactively it is the
+prefix argument.
 
-Each line is displayed with NLINES lines before and after, or -NLINES
-before if NLINES is negative.
-NLINES defaults to `list-matching-lines-default-context-lines'.
-Interactively it is the prefix arg.
-
-The lines are shown in a buffer named `*All*'.
-Any changes made in that buffer will be propagated to this buffer."
+Edits within one piece of text in the *All* buffer are propagated to
+the source.  If the source changed independently, use \\[all-refresh]
+to rebuild the results before editing or jumping back to the source."
   (interactive
    (list (let ((default (car regexp-history)))
            (read-string (concat "Edit lines matching regexp"
@@ -195,59 +340,31 @@ Any changes made in that buffer will be propagated to this buffer."
                                 ": ")
                         nil 'regexp-history default))
          current-prefix-arg))
-  (setq nlines (if nlines
-                   (prefix-numeric-value nlines)
-                 list-matching-lines-default-context-lines))
-  (let ((all-initialization-p t)
-        (buffer (current-buffer))
-        (prevend nil)
-        (prevstart nil)
-        (prevpos (point-min)))
-    (kill-buffer "*All*")
-    (with-output-to-temp-buffer "*All*"
-      (with-current-buffer standard-output
-        (all-mode)
-        (buffer-enable-undo)
-        (setq all-buffer buffer)
-        (insert
-         (format
-          "Lines matching %s in buffer %s.\n--------\n"
-          (prin1-to-string regexp)
-          (buffer-name buffer))))
-      (when (eq buffer standard-output)
-        (goto-char (point-max)))
-      (save-excursion
-        (goto-char (point-min))
-        ;; Find next match, but give up if prev match was at end of buffer.
-        (while (and (not (= prevpos (point-max)))
-                    (re-search-forward regexp nil t))
-          (goto-char (match-beginning 0))
-          (beginning-of-line)
-          (setq prevpos (point))
-          (goto-char (match-end 0))
-          (let* ((start (save-excursion
-                          (goto-char (match-beginning 0))
-                          (forward-line (if (< nlines 0)
-                                            nlines
-                                          (- nlines)))
-                          (point)))
-                 (end (save-excursion
-                        (goto-char (match-end 0))
-                        (if (> nlines 0)
-                            (forward-line (1+ nlines))
-                          (forward-line 1))
-                        (point))))
-            (cond ((null prevend)
-                   (setq prevstart start)
-                   (setq prevend end))
-                  ((> start prevend)
-                   (all-insert prevstart prevend regexp nlines)
-                   (setq prevstart start)
-                   (setq prevend end))
-                  (t
-                   (setq prevend end)))))
-        (when prevend
-          (all-insert prevstart prevend regexp nlines))))))
+  (if (and all--builtin-function (not (stringp regexp)))
+      (funcall all--builtin-function regexp nlines)
+    (let* ((nlines (if nlines
+                       (prefix-numeric-value nlines)
+                     list-matching-lines-default-context-lines))
+           (source (if (derived-mode-p 'all-mode)
+                       (all--source-buffer)
+                     (current-buffer)))
+           (result (get-buffer "*All*")))
+      (when (and result (or (eq result source)
+                           (not (with-current-buffer result
+                                  (derived-mode-p 'all-mode)))))
+        (user-error "The *All* buffer is already in use"))
+      (setq result (all--render source regexp nlines result))
+      (display-buffer result)
+      result)))
+
+;; Newer Emacs releases already use 'all' for a predicate.  Its compiler
+;; macro must not rewrite calls to the editor command, and its existing
+;; function prevents a plain autoload for 'all' from taking effect.
+(when all--builtin-function
+  (put 'all 'compiler-macro nil))
+
+;;;###autoload (autoload 'all-edit "all" "Edit lines matching a regexp." t)
+(defalias 'all-edit #'all)
 
 (provide 'all)
 
