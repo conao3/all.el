@@ -199,6 +199,30 @@
     (insert "still editable ")
     (should (equal (all-test--source source) "still editable hit\n"))))
 
+(ert-deftest all-test-result-properties-preserve-source-properties ()
+  (all-test--with-results ("hit" "hit abc\n")
+    (with-current-buffer source
+      (put-text-property 1 4 'sample t))
+    (let ((tick (buffer-chars-modified-tick source)))
+      (put-text-property all--header-end (+ all--header-end 3) 'face 'bold)
+      (should (equal tick (buffer-chars-modified-tick source)))
+      (should (with-current-buffer source (get-text-property 1 'sample))))
+    (goto-char all--header-end)
+    (insert "X")
+    (should (equal (all-test--source source) "Xhit abc\n"))))
+
+(ert-deftest all-test-source-hook-invalidates-shifted-results ()
+  (all-test--with-results ("hit" "hit abc\n")
+    (with-current-buffer source
+      (add-hook 'after-change-functions (lambda (&rest _) (insert "!")) nil t))
+    (goto-char all--header-end)
+    (insert "X")
+    (should (equal (all-test--source source) "X!hit abc\n"))
+    (should-error (delete-char 1) :type 'user-error)
+    (should (equal (all-test--source source) "X!hit abc\n"))
+    (all-refresh)
+    (should (equal (all-test--body) "X!hit abc\n"))))
+
 (ert-deftest all-test-refresh-after-independent-source-edits ()
   (all-test--with-results ("hit" "hit one\nnothing\n")
     (goto-char all--header-end)

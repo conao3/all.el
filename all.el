@@ -50,6 +50,7 @@
 (defvar-local all--header-end nil)
 (defvar-local all--pieces nil)
 (defvar-local all--pending-position nil)
+(defvar-local all--pending-tick nil)
 (defvar-local all--changed-newlines nil)
 
 (defvar all-mode-map
@@ -115,7 +116,8 @@
     ;; stable boundary even for empty lines and unterminated source lines.
     (unless (and piece (< to (overlay-end piece)))
       (user-error "Changes must stay within one piece of source text"))
-    (setq all--pending-position (all-mode-find from)
+    (setq all--pending-tick (buffer-chars-modified-tick)
+          all--pending-position (all-mode-find from)
           all--changed-newlines
           (save-excursion
             (goto-char from)
@@ -137,6 +139,7 @@
   "Propagate the edit from FROM to TO, replacing LENGTH old characters."
   (let ((source all-buffer)
         (pos all--pending-position)
+        (size (buffer-size all-buffer))
         (text (buffer-substring-no-properties from to)))
     (setq all--pending-position nil
           all--source-tick nil)
@@ -150,9 +153,12 @@
               (goto-char pos)
               (delete-region pos (+ pos length))
               (insert text))))))
-    (setq all--source-tick (buffer-chars-modified-tick source))
-    (when (or all--changed-newlines (string-match-p "\n" text))
-      (all--update-line-numbers))))
+    ;; A source hook can insert or remove additional characters.
+    ;; Leave the results stale if the source grew or shrank unexpectedly.
+    (when (= (buffer-size source) (+ size (- to from) (- length)))
+      (setq all--source-tick (buffer-chars-modified-tick source))
+      (when (or all--changed-newlines (string-match-p "\n" text))
+        (all--update-line-numbers)))))
 
 (defun all--guard-change (_overlay after from to &optional length)
   "Validate or propagate a change reported by the results overlay.
@@ -161,7 +167,9 @@ AFTER, FROM, TO and LENGTH follow the overlay change hook convention."
   ;; An overlay hook survives rejection of an illegal edit.
   (unless all-initialization-p
     (if after
-        (all-after-change-function from to length)
+        ;; Overlay hooks also report changes to display properties.
+        (unless (eql all--pending-tick (buffer-chars-modified-tick))
+          (all-after-change-function from to length))
       (all-before-change-function from to))))
 
 (defun all-make-lineno-overlay (lineno &optional width)
