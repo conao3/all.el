@@ -1,0 +1,21 @@
+{
+  "stage": 1,
+  "scope": ["all.el", "tests/all-tests.el", "Cask", "Makefile", "git-hooks/pre-commit", ".github/workflows/test.yml", ".github/workflows/actions.lock"],
+  "findings": [
+    {
+      "id": "S1",
+      "location": "all.el:158",
+      "category": "bug",
+      "evidence": "A source hook replacing the space in Xhit abc with a newline leaves the display unchanged and all--check-source succeeds.",
+      "status": "reproduced on Emacs 30.1"
+    },
+    {
+      "id": "S2",
+      "location": "Cask:8-9",
+      "category": "legacy dependency",
+      "evidence": "Buttercup has no test caller. The Makefile and pre-commit hook run ERT without Cask.",
+      "status": "unused in repository checks"
+    }
+  ],
+  "no_findings": ["unfailable tests", "redundant wrappers", "comments repeating code", "duplicated logic", "fixed sleeps"]
+}

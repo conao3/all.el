@@ -1,0 +1,25 @@
+Feature and customization group: all
+Commands
+  all (regexp &optional nlines)
+  all-edit -> all (autoload alias)
+  all-mode ()
+  all-refresh ()                 C-c C-r
+  all-mode-goto ()               C-c C-c
+  all-mark-whole-contents ()      C-x h
+  quit-window (Emacs)            C-c C-k
+Other non-private functions
+  all-mode-find-overlay (pos)
+  all-mode-find (pos)
+  all-before-change-function (from to)
+  all-after-change-function (from to length)
+  all-make-lineno-overlay (lineno &optional width)
+  all-make-lineno-overlays-from-here (to lineno &optional width)
+  all-insert (start end regexp nlines)
+Variables
+  all-initialization-p
+  all-buffer (buffer-local)
+  all-mode-map
+  all-mode-hook, all-mode-syntax-table, all-mode-abbrev-table (derived mode)
+Emacs inputs
+  list-matching-lines-default-context-lines, case-fold-search, regexp-history
+  When available, the native all predicate receives non-string first arguments.
