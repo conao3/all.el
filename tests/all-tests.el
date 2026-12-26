@@ -175,6 +175,16 @@
       (delete-region pos (point))
       (should (equal (all-test--numbers) '("1 " "3 "))))))
 
+(ert-deftest all-test-numbering-from-mid-line-source-narrowing ()
+  (all-test--with-results ("hit" "xxxhit\nskip\nhit\n" 0)
+    (with-current-buffer source
+      (narrow-to-region 4 (point-max)))
+    (all-refresh)
+    (should (equal (all-test--numbers) '("1 " "3 ")))
+    (goto-char all--header-end)
+    (insert "new\n")
+    (should (equal (all-test--numbers) '("1 " "2 " "4 ")))))
+
 (ert-deftest all-test-numbering-updates-when-results-are-narrowed ()
   (all-test--with-results ("hit" "hit one\nignore\nhit two\n")
     (let ((start (overlay-start (cadr all--pieces))))
@@ -222,6 +232,26 @@
     (should (equal (all-test--source source) "X!hit abc\n"))
     (all-refresh)
     (should (equal (all-test--body) "X!hit abc\n"))))
+
+(ert-deftest all-test-source-hook-invalidates-same-size-rewrites ()
+  (all-test--with-results ("hit" "hit abc\n")
+    (with-current-buffer source
+      (add-hook 'after-change-functions
+                (lambda (&rest _)
+                  (when (eq (char-after 5) ?\s)
+                    (save-excursion
+                      (goto-char 5)
+                      (delete-char 1)
+                      (insert "\n"))))
+                nil t))
+    (goto-char all--header-end)
+    (insert "X")
+    (search-forward " ")
+    (should-error (all-mode-goto) :type 'user-error)
+    (should-error (delete-char -1) :type 'user-error)
+    (should (equal (all-test--source source) "Xhit\nabc\n"))
+    (all-refresh)
+    (should (equal (all-test--body) "Xhit\n"))))
 
 (ert-deftest all-test-refresh-after-independent-source-edits ()
   (all-test--with-results ("hit" "hit one\nnothing\n")

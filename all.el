@@ -135,6 +135,30 @@
               (user-error "The source text is read-only"))
             (setq start (next-char-property-change start end))))))))
 
+(defun all--piece-matches-p (piece results)
+  "Compare PIECE in RESULTS with the current widened source buffer."
+  (let* ((case-fold-search nil)
+         (start (overlay-start piece))
+         (end (- (overlay-end piece)
+                 (if (overlay-get piece 'all-synthetic-newline) 1 0)))
+         (pos (marker-position (overlay-get piece 'all-marker)))
+         (limit (+ pos (- end start))))
+    (and (<= limit (point-max))
+         (zerop (compare-buffer-substrings results start end nil pos limit)))))
+
+(defun all--pieces-match-source-p ()
+  "Return non-nil if every displayed piece still matches its source text."
+  (let ((results (current-buffer))
+        (pieces all--pieces))
+    (save-restriction
+      (widen)
+      (with-current-buffer all-buffer
+        (save-restriction
+          (widen)
+          (while (and pieces (all--piece-matches-p (car pieces) results))
+            (setq pieces (cdr pieces)))
+          (null pieces))))))
+
 (defun all-after-change-function (from to length)
   "Propagate the edit from FROM to TO, replacing LENGTH old characters."
   (let ((source all-buffer)
@@ -153,9 +177,9 @@
               (goto-char pos)
               (delete-region pos (+ pos length))
               (insert text))))))
-    ;; A source hook can insert or remove additional characters.
-    ;; Leave the results stale if the source grew or shrank unexpectedly.
-    (when (= (buffer-size source) (+ size (- to from) (- length)))
+    ;; Hooks can rewrite even a different piece without changing the size.
+    (when (and (= (buffer-size source) (+ size (- to from) (- length)))
+               (all--pieces-match-source-p))
       (setq all--source-tick (buffer-chars-modified-tick source))
       (when (or all--changed-newlines (string-match-p "\n" text))
         (all--update-line-numbers)))))
@@ -194,22 +218,26 @@ AFTER, FROM, TO and LENGTH follow the overlay change hook convention."
   (save-restriction
     (widen)
     (remove-overlays (point-min) (point-max) 'all-line-number t)
-    (let ((width (with-current-buffer all-buffer
-                   (save-restriction
-                     (widen)
-                     (length (number-to-string
-                              (line-number-at-pos (point-max))))))))
+    (let (previous lineno
+                   (width (with-current-buffer all-buffer
+                            (save-restriction
+                              (widen)
+                              (length (number-to-string
+                                       (line-number-at-pos (point-max))))))))
       (save-excursion
         (dolist (piece all--pieces)
           (let ((marker (overlay-get piece 'all-marker)))
             (goto-char (overlay-start piece))
+            ;; Only the first piece can start mid-line under narrowing.
+            (with-current-buffer all-buffer
+              (save-restriction
+                (widen)
+                (setq lineno (if previous
+                                 (+ lineno (count-lines previous marker))
+                               (line-number-at-pos marker))
+                      previous marker)))
             (all-make-lineno-overlays-from-here
-             (overlay-end piece)
-             (with-current-buffer all-buffer
-               (save-restriction
-                 (widen)
-                 (line-number-at-pos marker)))
-             width)))))))
+             (overlay-end piece) lineno width)))))))
 
 (defun all--collect (regexp nlines)
   "Return source regions and highlights for REGEXP with NLINES context."
@@ -249,12 +277,15 @@ Insert a separator when NLINES is positive."
   (let* ((from (point))
          (marker (with-current-buffer source (copy-marker start)))
          (text (with-current-buffer source
-                 (buffer-substring-no-properties start end))))
+                 (buffer-substring-no-properties start end)))
+         (synthetic (with-current-buffer source
+                      (not (eq (char-before end) ?\n)))))
     (insert text)
-    (unless (eq (char-before) ?\n)
+    (when synthetic
       (insert "\n"))
     (let ((piece (make-overlay from (point))))
       (overlay-put piece 'all-marker marker)
+      (overlay-put piece 'all-synthetic-newline synthetic)
       (push piece all--pieces))
     (while (and matches (< (caar matches) end))
       (let ((match (pop matches)))
